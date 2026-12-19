@@ -17,4 +17,4 @@ f:I[97367,["$2"],"$e"]
 6:C
 d:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
 a:null
-10:[["$","title","0",{"children":"Wasm Code Studio — Multi-Language Client-Side Web IDE"}],["$","meta","1",{"name":"description","content":"Static Next.js + Monaco + WebAssembly browser IDE supporting 15+ executable languages and local PC file system access."}]]
+10:[["$","title","0",{"children":"LocalCode — Multi-Language Client-Side Web IDE"}],["$","meta","1",{"name":"description","content":"Static Next.js + Monaco + WebAssembly browser IDE supporting 15+ executable languages and local PC file system access."}]]

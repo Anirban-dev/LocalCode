@@ -314,7 +314,7 @@ export default function Workbench() {
   const [panelHeight, setPanelHeight] = useState(240);
   const [chordHint, setChordHint] = useState<string | null>(null);
   const [logs, setLogs] = useState<LogLine[]>([
-    { level: 'system', text: 'Wasm Code Studio initialized. 15 executable browser runtimes ready.' },
+    { level: 'system', text: 'LocalCode initialized. 15 executable browser runtimes ready.' },
   ]);
   const [sqlTables, setSqlTables] = useState<SqlTable[]>([]);
   const [isRunning, setIsRunningState] = useState(false);
@@ -2790,7 +2790,7 @@ export default function Workbench() {
         <div className="fixed inset-0 z-50 bg-[#0e639c]/30 backdrop-blur-xs border-2 border-dashed border-sky-400 flex flex-col items-center justify-center pointer-events-none">
           <UploadCloud className="w-12 h-12 text-sky-300 mb-2" />
           <p className="text-base font-semibold text-white">
-            Drop folder or file to open inside Wasm Code Studio
+            Drop folder or file to open inside LocalCode
           </p>
           <p className="text-xs text-sky-200 mt-1">
             Mounted directly in your browser workspace — zero server uploads
@@ -2819,7 +2819,7 @@ export default function Workbench() {
       {/* Top Title / Action Bar */}
       <header className="h-9 bg-[#323233] border-b border-[#252526] flex items-center justify-between px-3 text-xs">
         <div className="flex items-center gap-2">
-          <span className="font-semibold text-white">Wasm Code Studio</span>
+          <span className="font-semibold text-white">LocalCode</span>
           <span className="px-1.5 py-0.5 rounded bg-[#252526] text-[11px] text-emerald-400 border border-emerald-500/30">
             15+ Languages • 100% Client-Side
           </span>

@@ -1,4 +1,4 @@
-# Wasm Code Studio (Multi-Language Client-Side Web IDE)
+# LocalCode (Multi-Language Client-Side Web IDE)
 
 A 100% client-side, zero-backend web IDE built with **Next.js (`output: 'export'`)**, **Monaco Editor (VS Code core)**, and **WebAssembly / JS Sandbox Runtimes**.
 

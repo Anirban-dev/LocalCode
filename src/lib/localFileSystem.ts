@@ -481,7 +481,7 @@ export function createDemoWorkspace(): WorkspaceNode[] {
       name: 'README.md',
       path: 'README.md',
       kind: 'file',
-      content: `# Wasm Code Studio — 15+ Languages in Your Browser
+      content: `# LocalCode — 15+ Languages in Your Browser
 
 Everything runs **100% client-side** in WebAssembly and sandboxed Web Workers:
 - **Open Local Folder**: Click *Open Local PC Folder* in the Explorer sidebar OR **drag & drop any folder** onto this window.
