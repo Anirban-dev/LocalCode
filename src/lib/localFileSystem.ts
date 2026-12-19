@@ -485,7 +485,7 @@ export function createDemoWorkspace(): WorkspaceNode[] {
 
 Everything runs **100% client-side** in WebAssembly and sandboxed Web Workers:
 - **Open Local Folder**: Click *Open Local PC Folder* in the Explorer sidebar OR **drag & drop any folder** onto this window.
-- **Try Every Language**: Open any sample file in the Explorer and click **Run in Wasm**:
+- **Try Every Language**: Open any sample file in the Explorer and click **run**:
   - \`Main.java\` — OpenJDK 21 WebAssembly JVM (CheerpJ 5.0)
   - \`hello.py\` — CPython 3.14 WebAssembly (Pyodide)
   - \`main.cpp\` — Real Clang 22 C++ compiler → WebAssembly

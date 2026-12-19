@@ -22,6 +22,8 @@ import {
   Play,
   Save,
   ShieldAlert,
+  Sun,
+  Moon,
   Square,
   Terminal,
   Trash2,
@@ -109,6 +111,7 @@ interface ShortcutActions {
   save: () => void;
   run: () => void;
   stop: () => void;
+  togglePreview: () => void;
 }
 
 interface WorkerResult {
@@ -232,13 +235,16 @@ function appendChunks(prev: LogLine[], chunks: LogLine[]): LogLine[] {
   return next;
 }
 
-function markdownPreviewDoc(markdown: string): string {
+function markdownPreviewDoc(markdown: string, theme: 'dark' | 'light'): string {
   const payload = JSON.stringify(markdown).replace(/</g, '\\u003c');
+  const colors = theme === 'dark'
+    ? { background: '#1e1e1e', foreground: '#d4d4d4', muted: '#a0a0a0', surface: '#252526', border: '#3a3a3a' }
+    : { background: '#ffffff', foreground: '#20262e', muted: '#59636e', surface: '#f1f3f5', border: '#d0d7de' };
   return `<!DOCTYPE html><html><head><meta charset="utf-8">
-<style>body{font:14px/1.6 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;color:#1f2328;max-width:900px;margin:0 auto;padding:16px 24px}
-pre{background:#f6f8fa;padding:12px;border-radius:6px;overflow:auto}code{background:#f6f8fa;padding:.1em .3em;border-radius:4px;font-size:90%}
-pre code{background:none;padding:0}table{border-collapse:collapse}td,th{border:1px solid #d0d7de;padding:4px 10px}
-blockquote{color:#59636e;border-left:4px solid #d0d7de;margin:0;padding:0 1em}img{max-width:100%}h1,h2{border-bottom:1px solid #d8dee4;padding-bottom:.3em}</style>
+<style>body{font:14px/1.6 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;color:${colors.foreground};background:${colors.background};max-width:900px;margin:0 auto;padding:16px 24px}
+pre,code{background:${colors.surface};padding:12px;border-radius:6px;overflow:auto}code{padding:.1em .3em;border-radius:4px;font-size:90%}
+pre code{background:none;padding:0}table{border-collapse:collapse}td,th{border:1px solid ${colors.border};padding:4px 10px}
+blockquote{color:${colors.muted};border-left:4px solid ${colors.border};margin:0;padding:0 1em}img{max-width:100%}h1,h2{border-bottom:1px solid ${colors.border};padding-bottom:.3em}html{color-scheme:${theme}}</style>
 <script src="https://cdn.jsdelivr.net/npm/marked@15.0.12/marked.min.js"></script></head>
 <body><div id="c"></div><script>
 var md=${payload};
@@ -247,7 +253,21 @@ catch(e){var p=document.createElement('pre');p.textContent=md;document.body.appe
 </script></body></html>`;
 }
 
+function themedHtmlPreviewDoc(html: string, theme: 'dark' | 'light'): string {
+  const background = theme === 'dark' ? '#1e1e1e' : '#ffffff';
+  const foreground = theme === 'dark' ? '#d4d4d4' : '#20262e';
+  const style = `<style>html{color-scheme:${theme}}body{background-color:${background};color:${foreground}}</style>`;
+  const head = html.match(/<head\b[^>]*>/i);
+  if (head) return html.replace(head[0], `${head[0]}${style}`);
+
+  const htmlTag = html.match(/<html\b[^>]*>/i);
+  if (htmlTag) return html.replace(htmlTag[0], `${htmlTag[0]}<head>${style}</head>`);
+
+  return `<!doctype html><html><head>${style}</head><body>${html}</body></html>`;
+}
+
 export default function Workbench() {
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [activityTab, setActivityTab] = useState<'explorer' | 'limitations'>('explorer');
   const [workspaceName, setWorkspaceName] = useState<string>('Demo Workspace (15+ Languages)');
   const [rootHandle, setRootHandle] = useState<FileSystemDirectoryHandle | null>(null);
@@ -272,7 +292,7 @@ export default function Workbench() {
   const renamingRef = useRef<string | null>(null); // the rename box commits/cancels only once
   const [dropTargetDirPath, setDropTargetDirPath] = useState<string | null>(null);
 
-  const [bottomTab, setBottomTab] = useState<'console' | 'preview'>('console');
+  const [workspaceView, setWorkspaceView] = useState<'editor' | 'preview'>('editor');
   // Interactive standard input: lines typed in the terminal while a program runs.
   const stdinHubRef = useRef<StdinHub>({ lines: [], eof: false, waiter: null });
   const stdinSabsRef = useRef<Partial<Record<WorkerKey, SharedArrayBuffer>>>({});
@@ -324,6 +344,15 @@ export default function Workbench() {
 
   const [workspaceGen, setWorkspaceGen] = useState(0);
 
+  useEffect(() => {
+    const savedTheme = window.localStorage.getItem('wasm-code-studio-theme');
+    if (savedTheme === 'light' || savedTheme === 'dark') setTheme(savedTheme);
+  }, []);
+
+  useEffect(() => {
+    window.localStorage.setItem('wasm-code-studio-theme', theme);
+  }, [theme]);
+
   /** Free Monaco text models (memory) for paths that are no longer open. */
   const disposeModels = useCallback((paths: Iterable<string> | 'all') => {
     const monaco = monacoRef.current;
@@ -370,7 +399,7 @@ export default function Workbench() {
         setTabs([{ node: firstFile, content, dirty: false }]);
         setActivePath(firstFile.path);
         const cap = detectLanguageCapability(firstFile.name);
-        if (cap.canPreview) setBottomTab('preview');
+        if (cap.canPreview) setWorkspaceView('preview');
       } else {
         setTabs([]);
         setActivePath(null);
@@ -572,7 +601,7 @@ export default function Workbench() {
     const existing = tabs.find((t) => t.node.path === node.path);
     if (existing) {
       setActivePath(node.path);
-      if (detectLanguageCapability(node.name).canPreview) setBottomTab('preview');
+      if (detectLanguageCapability(node.name).canPreview) setWorkspaceView('preview');
       return;
     }
     const content = await readNodeContent(node);
@@ -580,9 +609,7 @@ export default function Workbench() {
     setActivePath(node.path);
 
     const cap = detectLanguageCapability(node.name);
-    if (cap.canPreview) {
-      setBottomTab('preview');
-    }
+    if (cap.canPreview) setWorkspaceView('preview');
   };
 
   const handleCloseTab = (path: string, e: React.MouseEvent) => {
@@ -713,6 +740,7 @@ export default function Workbench() {
     editor.addCommand(KeyMod.chord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.KeyO), call('openFolder'));
     editor.addCommand(KeyMod.CtrlCmd | KeyCode.KeyO, call('openFile'));
     editor.addCommand(KeyMod.CtrlCmd | KeyCode.KeyS, call('save'));
+    editor.addCommand(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyV, call('togglePreview'));
     editor.addCommand(KeyMod.CtrlCmd | KeyCode.Enter, call('run'));
     editor.addCommand(KeyCode.F5, call('run'));
     editor.addCommand(KeyMod.CtrlCmd | KeyCode.F5, call('run'));
@@ -963,7 +991,6 @@ export default function Workbench() {
           resolve(line);
         };
         setAwaitingInput(true);
-        setBottomTab('console');
         window.setTimeout(() => termInputRef.current?.focus(), 0);
       }),
     []
@@ -1195,7 +1222,6 @@ export default function Workbench() {
 
     const runId = ++runIdRef.current;
     const isCurrent = () => runId === runIdRef.current;
-    setBottomTab('console');
     setSqlTables([]);
     setIsRunning(true);
     const code = runTab.content;
@@ -2391,7 +2417,6 @@ export default function Workbench() {
     if (!trimmed) return;
     termHistoryRef.current = [...termHistoryRef.current.filter((h) => h !== trimmed), trimmed].slice(-200);
     termHistoryIdxRef.current = -1;
-    setBottomTab('console');
     if (/^(clear|cls|reset)$/.test(trimmed)) {
       setLogs([]);
       setSqlTables([]);
@@ -2416,7 +2441,7 @@ export default function Workbench() {
     disposeModels([node.path]);
     setTabs((prev) => [...prev.filter((t) => t.node.path !== node.path), { node, content, dirty: false }]);
     setActivePath(node.path);
-    if (detectLanguageCapability(node.name).canPreview) setBottomTab('preview');
+    if (detectLanguageCapability(node.name).canPreview) setWorkspaceView('preview');
   };
 
   const handleOpenSingleFile = async () => {
@@ -2458,6 +2483,9 @@ export default function Workbench() {
     stop: () => {
       if (isRunningRef.current || watchRef.current) handleStopWorkers();
     },
+    togglePreview: () => setWorkspaceView((current) =>
+      current === 'preview' ? 'editor' : activeCapability?.canPreview ? 'preview' : 'editor'
+    ),
   };
 
   // VS Code-style global shortcuts when focus is outside the editor.
@@ -2491,7 +2519,10 @@ export default function Workbench() {
         hintTimer = window.setTimeout(clearChord, 3000);
         return;
       }
-      if (mod && key === 's') {
+      if (mod && e.shiftKey && key === 'v') {
+        e.preventDefault();
+        actions.togglePreview();
+      } else if (mod && key === 's') {
         e.preventDefault();
         actions.save();
       } else if (mod && !e.shiftKey && key === 'o') {
@@ -2533,12 +2564,11 @@ export default function Workbench() {
 
   // Auto-scroll the console while output streams, unless the user scrolled up to read.
   useEffect(() => {
-    if (bottomTab !== 'console') return;
     const scroller = consoleEndRef.current?.closest('.overflow-auto') as HTMLElement | null;
     if (!scroller) return;
     const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
     if (nearBottom || logs.length <= 1) scroller.scrollTop = scroller.scrollHeight;
-  }, [logs, sqlTables, bottomTab]);
+  }, [logs, sqlTables]);
 
   const renderTreeNodes = (nodes: WorkspaceNode[], depth = 0): React.ReactNode =>
     nodes.map((node) => {
@@ -2754,7 +2784,7 @@ export default function Workbench() {
   }, [tierFilter]);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#1e1e1e] text-[#cccccc] select-none overflow-hidden font-sans relative">
+    <div data-theme={theme} className="h-screen w-screen flex flex-col bg-[#1e1e1e] text-[#cccccc] select-none overflow-hidden font-sans relative">
       {/* Drag-and-Drop Overlay */}
       {isDraggingOver && (
         <div className="fixed inset-0 z-50 bg-[#0e639c]/30 backdrop-blur-xs border-2 border-dashed border-sky-400 flex flex-col items-center justify-center pointer-events-none">
@@ -2789,7 +2819,6 @@ export default function Workbench() {
       {/* Top Title / Action Bar */}
       <header className="h-9 bg-[#323233] border-b border-[#252526] flex items-center justify-between px-3 text-xs">
         <div className="flex items-center gap-2">
-          <Cpu className="w-4 h-4 text-sky-400" />
           <span className="font-semibold text-white">Wasm Code Studio</span>
           <span className="px-1.5 py-0.5 rounded bg-[#252526] text-[11px] text-emerald-400 border border-emerald-500/30">
             15+ Languages • 100% Client-Side
@@ -2797,6 +2826,24 @@ export default function Workbench() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}
+            className="p-1.5 rounded hover:bg-[#3e3e42]"
+            title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+          >
+            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+          {activeCapability?.canPreview && (
+            <button
+              onClick={() => setWorkspaceView('preview')}
+              className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#2d2d30] hover:bg-[#3e3e42]"
+              title="Open Live Preview (Ctrl+Shift+V)"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              Preview
+            </button>
+          )}
           {activeTab && (
             <>
               <button
@@ -2859,7 +2906,7 @@ export default function Workbench() {
               ) : (
                 <Play className="w-3.5 h-3.5 fill-current" />
               )}
-              Run in Wasm
+              run
             </button>
           )}
         </div>
@@ -3091,6 +3138,32 @@ export default function Workbench() {
                 </div>
               );
             })}
+            <div className="ml-auto flex h-full shrink-0 items-center border-l border-[#1e1e1e]">
+              <button
+                onClick={() => setWorkspaceView('editor')}
+                aria-pressed={workspaceView === 'editor'}
+                className={`h-full px-3 text-xs border-t-2 ${
+                  workspaceView === 'editor'
+                    ? 'bg-[#1e1e1e] text-white border-t-sky-400'
+                    : 'bg-[#252526] text-[#969696] border-t-transparent hover:bg-[#2a2a2a]'
+                }`}
+              >
+                Editor
+              </button>
+              <button
+                onClick={() => setWorkspaceView('preview')}
+                disabled={!activeCapability?.canPreview}
+                aria-pressed={workspaceView === 'preview'}
+                title="Live Preview (Ctrl+Shift+V)"
+                className={`h-full px-3 text-xs border-t-2 disabled:opacity-40 ${
+                  workspaceView === 'preview'
+                    ? 'bg-[#1e1e1e] text-white border-t-sky-400'
+                    : 'bg-[#252526] text-[#969696] border-t-transparent hover:bg-[#2a2a2a]'
+                }`}
+              >
+                Live Preview
+              </button>
+            </div>
           </div>
 
           {/* Transparent Limitation Banner for Partial / Unsupported Languages */}
@@ -3119,11 +3192,34 @@ export default function Workbench() {
 
           {/* Monaco Editor */}
           <div className="flex-1 min-h-0">
-            {activeTab && activeCapability ? (
+            {workspaceView === 'preview' ? (
+              activeTab && activeCapability?.canPreview ? (
+                activeCapability.id === 'html-svg' ? (
+                  <iframe
+                    title="Sandboxed HTML Preview"
+                    sandbox="allow-scripts"
+                    srcDoc={themedHtmlPreviewDoc(activeTab.content, theme)}
+                    className="w-full h-full border-0"
+                    style={{ backgroundColor: theme === 'dark' ? '#1e1e1e' : '#ffffff' }}
+                  />
+                ) : (
+                  <iframe
+                    title="Markdown Preview"
+                    sandbox="allow-scripts"
+                    srcDoc={markdownPreviewDoc(activeTab.content, theme)}
+                    className="w-full h-full border-0"
+                  />
+                )
+              ) : (
+                <div className="h-full flex items-center justify-center text-sm text-[#858585]">
+                  Live Preview is available for HTML, SVG, and Markdown files.
+                </div>
+              )
+            ) : activeTab && activeCapability ? (
               <Editor
                 key={workspaceGen}
                 height="100%"
-                theme="vs-dark"
+                theme={theme === 'dark' ? 'vs-dark' : 'vs-light'}
                 path={activeTab.node.path}
                 language={activeCapability.monacoLanguage}
                 defaultValue={activeTab.content}
@@ -3162,28 +3258,10 @@ export default function Workbench() {
           <section style={{ height: panelHeight }} className="bg-[#1e1e1e] flex flex-col shrink-0">
             <div className="h-8 bg-[#252526] px-3 flex items-center justify-between border-b border-[#1e1e1e] text-xs">
               <div className="flex items-center gap-4">
-                <button
-                  onClick={() => setBottomTab('console')}
-                  className={`flex items-center gap-1.5 h-8 border-b-2 ${
-                    bottomTab === 'console'
-                      ? 'border-sky-400 text-white'
-                      : 'border-transparent text-[#858585] hover:text-white'
-                  }`}
-                >
+                <div className="flex items-center gap-1.5 h-8 border-b-2 border-sky-400 text-white">
                   <Terminal className="w-3.5 h-3.5" />
                   Terminal
-                </button>
-                <button
-                  onClick={() => setBottomTab('preview')}
-                  className={`flex items-center gap-1.5 h-8 border-b-2 ${
-                    bottomTab === 'preview'
-                      ? 'border-sky-400 text-white'
-                      : 'border-transparent text-[#858585] hover:text-white'
-                  }`}
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  Live Preview
-                </button>
+                </div>
               </div>
               <button
                 onClick={() => {
@@ -3196,12 +3274,8 @@ export default function Workbench() {
               </button>
             </div>
 
-            <div
-              className={`flex-1 min-h-0 overflow-auto font-mono text-xs select-text ${
-                bottomTab === 'preview' && activeCapability?.canPreview ? '' : 'p-3'
-              }`}
-            >
-              {bottomTab === 'console' ? (
+            <div className="flex-1 min-h-0 overflow-auto font-mono text-xs select-text p-3">
+              {
                 <div className="space-y-1.5">
                   {logs.map((line, i) => (
                     <div
@@ -3253,30 +3327,9 @@ export default function Workbench() {
                   ))}
                   <div ref={consoleEndRef} />
                 </div>
-              ) : bottomTab === 'preview' && activeTab && activeCapability?.canPreview ? (
-                activeCapability.id === 'html-svg' ? (
-                  <iframe
-                    title="Sandboxed HTML Preview"
-                    sandbox="allow-scripts"
-                    srcDoc={activeTab.content}
-                    className="w-full h-full bg-white border-0"
-                  />
-                ) : (
-                  <iframe
-                    title="Markdown Preview"
-                    sandbox="allow-scripts"
-                    srcDoc={markdownPreviewDoc(activeTab.content)}
-                    className="w-full h-full bg-white border-0"
-                  />
-                )
-              ) : (
-                <div className="text-[#858585]">
-                  Live preview is available for HTML, SVG, and Markdown files.
-                </div>
-              )}
+              }
             </div>
-            {bottomTab === 'console' && (
-              <form
+            <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   const line = termInput;
@@ -3369,8 +3422,7 @@ export default function Workbench() {
                   className="flex-1 bg-transparent outline-none text-[#e5e5e5] placeholder:text-[#5a5a5a]"
                   aria-label="Terminal command"
                 />
-              </form>
-            )}
+            </form>
           </section>
         </main>
       </div>
