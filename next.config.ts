@@ -1,6 +1,7 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
+  allowedDevOrigins: ['3000-code.apcorp.binaryabyss.com', 'immerse-royal-decoy.ngrok-free.dev'],
   output: 'export',
   images: {
     unoptimized: true,

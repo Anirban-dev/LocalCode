@@ -7,7 +7,11 @@ export interface WorkspaceNode {
   fileHandle?: FileSystemFileHandle;
   dirHandle?: FileSystemDirectoryHandle;
   content?: string;
+  /** Binary payload (e.g. .jar) for files that are not on disk. */
+  blob?: Blob;
 }
+
+export const BINARY_FILE_EXT = /\.(jar|class|zip|gz|tgz|whl|wasm|png|jpe?g|gif|webp|ico|pdf|so|a|o)$/i;
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', '.next', '__pycache__', '.venv', 'dist', 'build']);
 
@@ -73,7 +77,7 @@ export function sortWorkspaceNodes(nodes: WorkspaceNode[]): WorkspaceNode[] {
 }
 
 export function buildTreeFromFlatFiles(
-  flatFiles: Array<{ path: string; name: string; content: string }>
+  flatFiles: Array<{ path: string; name: string; content: string; blob?: Blob }>
 ): { rootName: string; tree: WorkspaceNode[] } {
   let rootName = 'Imported Folder';
   const nestedRoot: WorkspaceNode[] = [];
@@ -115,6 +119,7 @@ export function buildTreeFromFlatFiles(
       path: relPath,
       kind: 'file',
       content: item.content,
+      ...(item.blob ? { blob: item.blob } : {}),
     };
 
     if (relParts.length === 1) {
@@ -162,6 +167,76 @@ export async function readNodeContent(node: WorkspaceNode): Promise<string> {
     return await file.text();
   }
   return '';
+}
+
+export async function readNodeBytes(node: WorkspaceNode): Promise<Uint8Array> {
+  if (node.blob) return new Uint8Array(await node.blob.arrayBuffer());
+  if (node.fileHandle) return new Uint8Array(await (await node.fileHandle.getFile()).arrayBuffer());
+  return new TextEncoder().encode(node.content ?? '');
+}
+
+/** Insert or replace a file node at `node.path`, creating missing directory nodes. */
+export function upsertNodeInTree(nodes: WorkspaceNode[], node: WorkspaceNode): WorkspaceNode[] {
+  const parts = node.path.split('/');
+  const walk = (list: WorkspaceNode[], depth: number, prefix: string): WorkspaceNode[] => {
+    if (depth === parts.length - 1) {
+      return sortWorkspaceNodes([...list.filter((n) => n.path !== node.path), node]);
+    }
+    const dirPath = prefix ? `${prefix}/${parts[depth]}` : parts[depth];
+    const existing = list.find((n) => n.path === dirPath && n.kind === 'directory');
+    const dir: WorkspaceNode = existing
+      ? { ...existing, children: walk(existing.children || [], depth + 1, dirPath) }
+      : { id: dirPath, name: parts[depth], path: dirPath, kind: 'directory', children: walk([], depth + 1, dirPath) };
+    return sortWorkspaceNodes([...list.filter((n) => n.path !== dirPath), dir]);
+  };
+  return walk(nodes, 0, '');
+}
+
+/** Ensure a directory (and its parents) exists in the tree; keeps existing children. */
+export function ensureDirInTree(
+  nodes: WorkspaceNode[],
+  dirPath: string,
+  handle?: FileSystemDirectoryHandle
+): WorkspaceNode[] {
+  const parts = dirPath.split('/').filter(Boolean);
+  const walk = (list: WorkspaceNode[], depth: number, prefix: string): WorkspaceNode[] => {
+    if (depth >= parts.length) return list;
+    const path = prefix ? `${prefix}/${parts[depth]}` : parts[depth];
+    const existing = list.find((n) => n.path === path && n.kind === 'directory');
+    const dir: WorkspaceNode = existing
+      ? { ...existing, children: walk(existing.children || [], depth + 1, path) }
+      : {
+          id: path,
+          name: parts[depth],
+          path,
+          kind: 'directory',
+          ...(depth === parts.length - 1 && handle ? { dirHandle: handle } : {}),
+          children: walk([], depth + 1, path),
+        };
+    return sortWorkspaceNodes([...list.filter((n) => n.path !== path), dir]);
+  };
+  return walk(nodes, 0, '');
+}
+
+/** Create/overwrite a workspace file (on disk when a folder is mounted) and return its node. */
+export async function writeWorkspaceFile(
+  rootHandle: FileSystemDirectoryHandle | null,
+  path: string,
+  data: string | Blob
+): Promise<WorkspaceNode> {
+  const name = path.split('/').pop() || path;
+  const isText = typeof data === 'string';
+  if (rootHandle) {
+    const dir = await getOrCreateDirHandle(rootHandle, getParentPath(path));
+    const fileHandle = await dir.getFileHandle(name, { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(data);
+    await writable.close();
+    return { id: path, name, path, kind: 'file', fileHandle, ...(isText ? { content: data } : {}) };
+  }
+  return isText
+    ? { id: path, name, path, kind: 'file', content: data }
+    : { id: path, name, path, kind: 'file', blob: data, content: `[binary file: ${data.size} bytes]` };
 }
 
 export async function writeNodeContent(node: WorkspaceNode, content: string): Promise<boolean> {
@@ -273,17 +348,21 @@ export function insertNodeIntoTree(
   });
 }
 
+/** The node at `newPath` (moved and/or renamed): its own name follows the last path segment. */
 export function rewriteNodePaths(node: WorkspaceNode, newPath: string): WorkspaceNode {
+  const name = newPath.split('/').pop() || node.name;
   if (node.kind === 'file') {
     return {
       ...node,
       id: newPath,
+      name,
       path: newPath,
     };
   }
   return {
     ...node,
     id: newPath,
+    name,
     path: newPath,
     children: node.children?.map((child) =>
       rewriteNodePaths(child, `${newPath}/${child.name}`)
@@ -291,7 +370,7 @@ export function rewriteNodePaths(node: WorkspaceNode, newPath: string): Workspac
   };
 }
 
-async function getOrCreateDirHandle(
+export async function getOrCreateDirHandle(
   rootHandle: FileSystemDirectoryHandle,
   dirPath: string
 ): Promise<FileSystemDirectoryHandle> {
@@ -306,10 +385,11 @@ async function getOrCreateDirHandle(
 async function copyNodeToDiskDir(
   node: WorkspaceNode,
   destDirHandle: FileSystemDirectoryHandle,
-  destPath: string
+  destPath: string,
+  destName: string = node.name
 ): Promise<WorkspaceNode> {
   if (node.kind === 'file') {
-    const newFileHandle = await destDirHandle.getFileHandle(node.name, { create: true });
+    const newFileHandle = await destDirHandle.getFileHandle(destName, { create: true });
     const writable = await newFileHandle.createWritable();
     if (node.fileHandle) {
       const file = await node.fileHandle.getFile();
@@ -321,12 +401,13 @@ async function copyNodeToDiskDir(
     return {
       ...node,
       id: destPath,
+      name: destName,
       path: destPath,
       fileHandle: newFileHandle,
     };
   }
 
-  const newDirHandle = await destDirHandle.getDirectoryHandle(node.name, { create: true });
+  const newDirHandle = await destDirHandle.getDirectoryHandle(destName, { create: true });
   const movedChildren: WorkspaceNode[] = [];
   for (const child of node.children || []) {
     movedChildren.push(
@@ -336,22 +417,61 @@ async function copyNodeToDiskDir(
   return {
     ...node,
     id: destPath,
+    name: destName,
     path: destPath,
     dirHandle: newDirHandle,
     children: sortWorkspaceNodes(movedChildren),
   };
 }
 
+type MovableHandle = FileSystemHandle & {
+  move?: (destination: FileSystemDirectoryHandle | string, newName?: string) => Promise<void>;
+};
+
+/** Move and/or rename a file or folder on disk (`newName` defaults to the current name). */
 export async function moveLocalEntry(
   rootHandle: FileSystemDirectoryHandle,
   sourceNode: WorkspaceNode,
-  targetDirPath: string
+  targetDirPath: string,
+  newName: string = sourceNode.name
 ): Promise<WorkspaceNode> {
   const destDirHandle = await getOrCreateDirHandle(rootHandle, targetDirPath);
-  const newPath = targetDirPath ? `${targetDirPath}/${sourceNode.name}` : sourceNode.name;
-  const movedNode = await copyNodeToDiskDir(sourceNode, destDirHandle, newPath);
+  const newPath = targetDirPath ? `${targetDirPath}/${newName}` : newName;
+
+  // Files: use the native move()/rename when the browser has it (keeps the file's identity).
+  const handle = sourceNode.fileHandle as MovableHandle | undefined;
+  if (sourceNode.kind === 'file' && handle?.move) {
+    try {
+      await handle.move(destDirHandle, newName);
+      return { ...sourceNode, id: newPath, name: newName, path: newPath, fileHandle: handle as FileSystemFileHandle };
+    } catch {
+      // not supported for this handle: fall back to copy + delete
+    }
+  }
+
+  // Case-only renames (main.py -> Main.py) would delete the copy on case-insensitive disks
+  // (Windows, macOS): go through a temporary name.
+  if (sourceNode.name !== newName && sourceNode.name.toLowerCase() === newName.toLowerCase()) {
+    const tempName = `${newName}.renaming-${Date.now().toString(36)}`;
+    const temp = await moveLocalEntry(rootHandle, sourceNode, targetDirPath, tempName);
+    return moveLocalEntry(rootHandle, temp, targetDirPath, newName);
+  }
+
+  const movedNode = await copyNodeToDiskDir(sourceNode, destDirHandle, newPath, newName);
   await deleteLocalEntry(rootHandle, sourceNode.path, sourceNode.kind === 'directory');
   return movedNode;
+}
+
+/** Problem with a new file/folder name, or null if it is valid. */
+export function validateEntryName(name: string): string | null {
+  if (!name.trim()) return 'A file or folder name must be provided.';
+  if (name !== name.trim()) return 'Names cannot start or end with spaces.';
+  if (name === '.' || name === '..') return `"${name}" is not a valid name.`;
+  if (/[\\/]/.test(name)) return 'Names cannot contain "/" or "\\" (drag the item, or use mv, to move it).';
+  if (/[<>:"|?*\u0000-\u001f]/.test(name)) return 'Names cannot contain < > : " | ? * or control characters.';
+  if (/[. ]$/.test(name)) return 'Names cannot end with a dot or a space.';
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(name)) return `"${name}" is reserved on Windows.`;
+  return null;
 }
 
 export function createDemoWorkspace(): WorkspaceNode[] {
@@ -366,9 +486,9 @@ export function createDemoWorkspace(): WorkspaceNode[] {
 Everything runs **100% client-side** in WebAssembly and sandboxed Web Workers:
 - **Open Local Folder**: Click *Open Local PC Folder* in the Explorer sidebar OR **drag & drop any folder** onto this window.
 - **Try Every Language**: Open any sample file in the Explorer and click **Run in Wasm**:
-  - \`Main.java\` — OpenJDK WebAssembly JVM (CheerpJ 3.0)
+  - \`Main.java\` — OpenJDK 21 WebAssembly JVM (CheerpJ 5.0)
   - \`hello.py\` — CPython 3.14 WebAssembly (Pyodide)
-  - \`main.cpp\` — C++ Interpreter (JSCPP)
+  - \`main.cpp\` — Real Clang 22 C++ compiler → WebAssembly
   - \`script.rb\` — CRuby 4.0 WASI
   - \`index.php\` — PHP 8.4 Wasm
   - \`stats.R\` — Statistical R (WebR)

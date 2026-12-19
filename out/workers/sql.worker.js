@@ -11,20 +11,35 @@ async function getSql() {
 }
 
 self.onmessage = async (event) => {
-  const { code } = event.data;
+  const { code, dbBytes, exportDb } = event.data;
   const start = performance.now();
 
   try {
     const SQL = await getSql();
-    const db = new SQL.Database();
-    const results = db.exec(code);
-    db.close();
+    // `sqlite3 app.db "..."`: open the workspace database file and hand back the modified bytes.
+    const db = dbBytes ? new SQL.Database(new Uint8Array(dbBytes)) : new SQL.Database();
+    let raw;
+    let exported = null;
+    try {
+      raw = db.exec(code);
+      if (exportDb) exported = db.export();
+    } finally {
+      db.close();
+    }
+    // Cap rows sent to the UI so huge result sets don't freeze rendering.
+    const MAX_ROWS = 2000;
+    const results = raw.map((t) => ({
+      columns: t.columns,
+      values: t.values.length > MAX_ROWS ? t.values.slice(0, MAX_ROWS) : t.values,
+      totalRows: t.values.length,
+    }));
 
     self.postMessage({
       type: 'result',
       ok: true,
       runtimeLabel: 'SQLite 3 Wasm',
       tables: results,
+      dbBytes: exported,
       logs: [
         {
           level: 'stdout',
